@@ -672,17 +672,36 @@
     if(el && msg) el.title=msg;
     window._ppSnapStatus=msg||'';
   }
-  async function pushHistoryEvent(id, entry){
+  var histQueue=[];
+  var histTimer=null;
+  var histSent={};
+  function histSig(entry){
+    try{ return JSON.stringify(entry||{}); }catch(e){ return ''; }
+  }
+  function queueHistoryEvent(id, entry){
+    var sig=histSig(entry);
+    if(histSent[id]===sig) return;
+    histQueue.push({id:id, entry:entry, sig:sig});
+    if(histTimer) return;
+    histTimer=setTimeout(function(){ histTimer=null; flushHistoryEvents(); }, 800);
+  }
+  async function flushHistoryEvents(){
+    var batch=histQueue.splice(0, histQueue.length);
+    if(!batch.length) return;
     try{
       if(typeof cloudOn!=='function' || !cloudOn()) return;
-      var r=await cloudRest('/rest/v1/price_history_events',{method:'POST',headers:{'Prefer':'return=minimal'},body:JSON.stringify([{market:MARKET, product_id:id, recorded_at:entry.date, prices:entry}])});
-      if(r && r.status===404) setSnapStatus('La tabla price_history_events todavía no existe. El historial sigue en la fila tampa.');
+      var rows=batch.map(function(x){ return {market:MARKET, product_id:x.id, recorded_at:x.entry.date, prices:x.entry}; });
+      var r=await cloudRest('/rest/v1/price_history_events',{method:'POST',headers:{'Prefer':'return=minimal'},body:JSON.stringify(rows)});
+      if(r && r.ok) batch.forEach(function(x){ histSent[x.id]=x.sig; });
+      else if(r && r.status===404) setSnapStatus('La tabla price_history_events todavía no existe. El historial sigue en la fila tampa.');
     }catch(e){}
   }
   async function dailySnapshot(){
     try{
       var day=new Date().toLocaleDateString('en-CA',{timeZone:'America/New_York'});
-      if(localStorage.getItem(SNAP_KEY)===day) return;
+      var dev=''; try{ dev=localStorage.getItem('tampa_precios_device_id')||''; }catch(e){}
+      var snapMark=day+(dev?('|'+dev):'');
+      if(localStorage.getItem(SNAP_KEY)===snapMark) return;
       var payload={market:MARKET, snap_date:day, product_count:(data||[]).filter(function(r){ return r.id&&!r.inactive; }).length, history_count:0, data:(typeof cloudCollect==='function'?cloudCollect():{})};
       try{
         var h=loadPriceHistory();
@@ -690,7 +709,7 @@
       }catch(e){}
       if(typeof cloudOn==='function' && cloudOn()){
         var r=await cloudRest('/rest/v1/app_snapshots',{method:'POST',headers:{'Prefer':'return=minimal'},body:JSON.stringify([payload])});
-        if(r && (r.ok || r.status===409)){ localStorage.setItem(SNAP_KEY, day); setSnapStatus(r.status===409?'El respaldo de hoy ya estaba guardado.':'Respaldo del día guardado en app_snapshots.'); }
+        if(r && (r.ok || r.status===409)){ localStorage.setItem(SNAP_KEY, snapMark); setSnapStatus(r.status===409?'El respaldo de hoy ya estaba guardado.':'Respaldo del día guardado en app_snapshots.'); }
         else if(r && r.status===404) setSnapStatus('La tabla app_snapshots todavía no existe. El respaldo quedó solo en este navegador.');
         else setSnapStatus('No se pudo guardar el respaldo del día en la nube.');
       }
@@ -705,7 +724,7 @@
       try{
         var h=loadPriceHistory();
         var entry=(h[id]||[])[(h[id]||[]).length-1];
-        if(entry) pushHistoryEvent(id, entry);
+        if(entry) queueHistoryEvent(id, entry);
       }catch(e){}
       return ret;
     };

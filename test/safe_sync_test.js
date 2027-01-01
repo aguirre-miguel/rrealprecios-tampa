@@ -26,7 +26,16 @@ function fnSrc(name){
 const APP = ['coKeys','coPick','normalizeCompanies','_editEntry','saveCustomProducts','loadCustomProducts','normalizeProteinUnits'].map(fnSrc).join('\n') + '\n' + region();
 
 const SERVER = { row:null, calls:[], beforeWrite:null, patchStatus:200 };
-function resp(status, body){ return { ok: status>=200 && status<300, status: status, json: function(){ return Promise.resolve(body); } }; }
+function resp(status, body, range){
+  const text = body == null ? '' : JSON.stringify(body);
+  return {
+    ok: status>=200 && status<300,
+    status: status,
+    headers: { get: function(name){ return String(name).toLowerCase()==='content-range' ? (range || '') : null; } },
+    text: function(){ return Promise.resolve(text); },
+    json: function(){ return Promise.resolve(body); }
+  };
+}
 function fakeFetch(url, opts){
   opts = opts || {};
   const m = (opts.method || 'GET').toUpperCase();
@@ -34,21 +43,25 @@ function fakeFetch(url, opts){
   const q = {};
   (url.split('?')[1] || '').split('&').forEach(function(p){ const i = p.indexOf('='); if (i > 0) q[p.slice(0,i)] = decodeURIComponent(p.slice(i+1)); });
   const clone = function(o){ return JSON.parse(JSON.stringify(o)); };
-  if (m === 'GET') return Promise.resolve(resp(200, SERVER.row ? [clone(SERVER.row)] : []));
+  if (m === 'GET'){
+    if (!SERVER.row) return Promise.resolve(resp(200, []));
+    if (q.select === 'updated_at') return Promise.resolve(resp(200, [{updated_at: SERVER.row.updated_at}]));
+    return Promise.resolve(resp(200, [clone(SERVER.row)]));
+  }
   if (SERVER.beforeWrite){ const f = SERVER.beforeWrite; SERVER.beforeWrite = null; f(); }
   if (m === 'PATCH'){
     if (SERVER.patchStatus !== 200) return Promise.resolve(resp(SERVER.patchStatus, {message:'no'}));
     const b = JSON.parse(opts.body), cond = q.updated_at || '';
     const match = SERVER.row && (cond === 'is.null' ? !SERVER.row.updated_at : cond === 'eq.' + SERVER.row.updated_at);
-    if (!match) return Promise.resolve(resp(200, []));
+    if (!match) return Promise.resolve(resp(204, null, '*/0'));
     SERVER.row.data = b.data; SERVER.row.updated_at = b.updated_at;
-    return Promise.resolve(resp(200, [{id:'tampa'}]));
+    return Promise.resolve(resp(204, null, '0-0/1'));
   }
   if (m === 'POST'){
     if (SERVER.row) return Promise.resolve(resp(409, {message:'duplicate'}));
     const arr = JSON.parse(opts.body);
     SERVER.row = {id:'tampa', data: arr[0].data, updated_at: arr[0].updated_at};
-    return Promise.resolve(resp(201, [SERVER.row]));
+    return Promise.resolve(resp(201, null, '*/1'));
   }
   return Promise.resolve(resp(400, null));
 }
@@ -227,6 +240,17 @@ async function twoDevices(){
     const histCut = /price_history[\s\S]{0,180}slice\(-6\)/.test(SRC);
     ok(!histCut, 'la limpieza de espacio ya no recorta el historial a 6');
     ok(SRC.indexOf('Si el chequeo falla, NO hay upsert ciego') >= 0, 'el comentario de no-upsert está en el código');
+  });
+
+  await scenario('10. Sin cambios no se baja la fila completa', async function(){
+    const d = await twoDevices(), A = d[0];
+    const before = SERVER.calls.length;
+    await A.pull(false);
+    const later = SERVER.calls.slice(before);
+    ok(later.some(function(c){ return c.indexOf('select=updated_at') >= 0; }), 'primero pregunta solo updated_at');
+    ok(later.every(function(c){ return c.indexOf('select=data') < 0; }), 'si no cambió, no baja data');
+    ok(SRC.indexOf("return=minimal") >= 0 && SRC.indexOf('return=representation') < 0, 'las escrituras piden return=minimal');
+    ok(SRC.indexOf('_CLOUD_POLL_MIN=5*60*1000') >= 0 && SRC.indexOf('document.hidden') >= 0, 'el sondeo espera 5 minutos y se detiene si la pestaña está oculta');
   });
 
   console.log('\nRESULTADO: ' + pass + ' ok, ' + fail + ' fallas');

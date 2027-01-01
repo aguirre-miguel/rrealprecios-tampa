@@ -17,3 +17,5 @@ Cuando las tablas existan, Tampa escribe:
 - `price_history_events` con `market = tampa`
 
 Eso no cambia las columnas de `app_state`.
+
+Para bajar menos datos, Tampa primero lee solo `updated_at` y descarga `data` únicamente si la fila cambió. Las escrituras usan `Prefer: return=minimal`. El sondeo se detiene con la pestaña oculta y, visible, no baja la fila completa más de una vez cada 5 minutos. El contador de bytes descargados del día está en Configuración.
