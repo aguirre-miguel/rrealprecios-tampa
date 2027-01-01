@@ -290,6 +290,33 @@ async function twoDevices(){
     ok(plus.indexOf("if(k!=='date')") >= 0, 'el historial compara precios y no la fecha');
   });
 
+  await scenario('14. Una llave de la base que falta en local no se borra', async function(){
+    const d = await twoDevices(), A = d[0];
+    A.ls.tampa_precios_companies_v1 = JSON.stringify([{key:'keep', name:'Queda'}]);
+    tick(); await A.push(true); tick();
+    delete A.ls.tampa_precios_companies_v1;
+    A.item('ITM001').lc = 2.66; A.save(); tick();
+    const before = SERVER.calls.length;
+    await A.push(true);
+    ok(SERVER.calls.slice(before).some(function(c){ return c.indexOf('select=data') >= 0; }), 'si falta una llave de la base, baja y mezcla');
+    ok(cloudKey('tampa_precios_companies_v1') === JSON.stringify([{key:'keep', name:'Queda'}]), 'la llave que faltaba en local sigue en la nube');
+    ok(cloudEdits().ITM001.lc === 2.66, 'el cambio local sí se guardó');
+  });
+
+  await scenario('15. Sin caché de esta versión no se borran llaves desconocidas', async function(){
+    const d = await twoDevices(), A = d[0];
+    delete A.ls.tampa_cloudPatchReady_v1;
+    delete A.ls.tampa_cloudUnknown_v1;
+    delete A.ls.tampa_cloudBaseData_v1;
+    SERVER.row.data.automation_note_v1 = 'sigue';
+    A.item('ITM014').aa = 58; A.save(); tick();
+    const before = SERVER.calls.length;
+    await A.push(true);
+    ok(SERVER.calls.slice(before).some(function(c){ return c.indexOf('select=data') >= 0; }), 'sin caché, baja la fila antes de escribir');
+    ok(cloudKey('automation_note_v1') === 'sigue', 'la llave desconocida no se borra');
+    ok(cloudEdits().ITM014.aa === 58, 'el cambio local sí se guardó');
+  });
+
   console.log('\nRESULTADO: ' + pass + ' ok, ' + fail + ' fallas');
   if (fail){ console.log('Fallas: ' + failures.join(' | ')); process.exit(1); }
 })().catch(function(e){ console.error('ERROR: ' + e); process.exit(1); });

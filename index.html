@@ -2789,10 +2789,39 @@ function _cloudUnknownSave(remote){
   try{ localStorage.setItem('tampa_cloudUnknown_v1', JSON.stringify(extra)); }catch(e){}
   return extra;
 }
-function _cloudLocalPayload(){
-  const out=cloudCollect();
+const _CLOUD_PATCH_FLAG='tampa_cloudPatchReady_v1';
+const _CLOUD_BASE_DATA='tampa_cloudBaseData_v1';
+function _cloudBaseDataLoad(){
+  try{ const o=JSON.parse(localStorage.getItem(_CLOUD_BASE_DATA)||'null'); return (o&&typeof o==='object'&&!Array.isArray(o))?o:null; }catch(e){ return null; }
+}
+function _cloudSaveSyncCache(data){
+  if(!data||typeof data!=='object') return;
+  try{
+    localStorage.setItem(_CLOUD_BASE_DATA, JSON.stringify(data));
+    _cloudUnknownSave(data);
+    localStorage.setItem(_CLOUD_PATCH_FLAG, '1');
+  }catch(e){}
+}
+function _cloudCanDirectPatch(local){
+  if(localStorage.getItem(_CLOUD_PATCH_FLAG)!=='1') return false;
+  const base=_cloudBaseDataLoad();
+  if(!base) return false;
+  if(localStorage.getItem('tampa_cloudUnknown_v1')==null) return false;
+  const keys=Object.keys(base);
+  for(let i=0;i<keys.length;i++){
+    const k=keys[i];
+    if(CLOUD_KEYS.indexOf(k)<0) continue;
+    if(local[k]==null) return false;
+  }
+  return true;
+}
+function _cloudLocalPayload(local){
+  const base=_cloudBaseDataLoad()||{};
+  const out=Object.assign({}, base);
   const extra=_cloudUnknownLoad();
   Object.keys(extra).forEach(k=>{ if(out[k]==null) out[k]=extra[k]; });
+  const src=local||cloudCollect();
+  CLOUD_KEYS.forEach(k=>{ if(src[k]!=null) out[k]=src[k]; });
   return out;
 }
 async function _cloudReadStamp(){
@@ -2833,13 +2862,14 @@ async function _cloudSync(o){
       const local=cloudCollect(), dirty=(_cloudSigNow()!==_cloudSig), seen=localStorage.getItem('tampa_cloudSeenRemote')||'';
       const head=await _cloudReadStamp();
       if(head.hasRow&&head.stamp&&_cloudSameStamp(head.stamp, seen)&&!dirty){ res={stamp:head.stamp}; break; }
-      if(head.hasRow&&head.stamp&&_cloudSameStamp(head.stamp, seen)&&dirty){
-        const payload=_cloudLocalPayload();
+      if(head.hasRow&&head.stamp&&_cloudSameStamp(head.stamp, seen)&&dirty&&_cloudCanDirectPatch(local)){
+        const payload=_cloudLocalPayload(local);
         const stamp=await _cloudWrite(payload, head.stamp, false);
         if(!stamp){ _cloudDbgSet('↑ otro dispositivo guardó en medio, reintento '+(attempt+1)); continue; }
         _cloudDbgSet('↑ push ok (sin bajar la fila)');
         try{ localStorage.setItem('tampa_cloudLocalTs',String(Date.now())); }catch(e){}
         _cloudLastRemote=Date.now()+2000;
+        _cloudSaveSyncCache(payload);
         res={stamp:stamp};
         break;
       }
@@ -2848,7 +2878,7 @@ async function _cloudSync(o){
       const rows=await r.json();
       const hasRow=!!(rows&&rows.length&&rows[0].data);
       const remote=hasRow?rows[0].data:{}, remoteStamp=hasRow?String(rows[0].updated_at||''):'';
-      if(hasRow) _cloudUnknownSave(remote);
+      if(hasRow) _cloudSaveSyncCache(remote);
       _cloudDbgSet('↓ pull ok remote='+remoteStamp.slice(11,19)+' seen='+seen.slice(11,19)+' dirty='+(dirty?'1':'0'));
       if(hasRow&&_cloudSameStamp(remoteStamp, seen)&&!dirty){ res={stamp:remoteStamp}; break; }
       const m=cloudMergeData(local,remote,_ssLoadBase(),dirty);
@@ -2873,6 +2903,7 @@ async function _cloudSync(o){
           localStorage.setItem(k,nv); changed.push(k); });
       }finally{ _cloudApplying=false; }
       _ssSaveBase(res.merged.base);
+      _cloudSaveSyncCache(res.merged.data);
     }
     try{ localStorage.setItem('tampa_cloudSeenRemote',res.stamp); }catch(e){}
     if(!skipped){ _cloudMarkSynced(); try{ localStorage.setItem('tampa_cloudDirty','0'); }catch(e){} } else { _cloudAgain=true; }
