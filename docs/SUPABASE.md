@@ -4,7 +4,11 @@ Tampa usa el mismo proyecto de Supabase que Atlanta.
 
 Las tablas `app_snapshots` y `price_history_events` se crean con el SQL de Atlanta:
 
-https://github.com/aguirre-miguel/-rrealprecios/blob/main/supabase/migration_preciospro.sql
+https://github.com/aguirre-miguel/-rrealprecios/blob/main/supabase/round2_backup_tables.sql
+
+Ese archivo es el de las tablas de respaldo. El script de Auth no crea estas tablas y no debe usarse para este paso.
+
+Atlanta dejará RLS activo en esas tablas, con la llave anon limitada a `INSERT`. Tampa solo inserta filas con `market = tampa`.
 
 No copies ese SQL aquí: un segundo `CREATE` distinto puede chocar con el de Atlanta. Si las tablas todavía no existen, la app de Tampa sigue guardando el historial dentro de la fila `app_state` (`id=tampa`) y deja el respaldo del día en el navegador.
 

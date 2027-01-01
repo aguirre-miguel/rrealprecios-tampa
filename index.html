@@ -1989,7 +1989,15 @@ function pkSave(id){
   if(!qEl||!uEl)return;
   const q=parseFloat(qEl.value), u=(uEl.value||'').trim();
   const p=loadPack();
-  if(!(q>0)||!u){ delete p[id]; } else { p[id]={q:q,u:u}; }
+  const prev=(p[id]&&typeof p[id]==='object')?p[id]:{};
+  const byCo=(prev.byCo&&typeof prev.byCo==='object')?prev.byCo:null;
+  if(!(q>0)||!u){
+    if(byCo) p[id]={byCo:byCo};
+    else delete p[id];
+  } else {
+    p[id]={q:q,u:u};
+    if(byCo) p[id].byCo=byCo;
+  }
   savePack(p);
   _pkEditId=null;
   if(typeof _markPendingChanges==='function')_markPendingChanges();
@@ -2547,7 +2555,7 @@ function transferGuide(){
 
 // SAFE-SYNC:BEGIN (bloque usado por test/safe_sync_test.js)
 // ===== SINCRONIZACIÓN EN LA NUBE (Supabase) =====
-const CLOUD_KEYS=['tampa_precios_edits_v1','tampa_precios_custom_v1','tampa_precios_companies_v1','tampa_precios_stores_v1','tampa_precios_deliverydays_v1','tampa_precios_bitacora_v1','tampa_precios_transfers_v1','tampa_precios_favorites_v1','tampa_precios_freq_v1','tampa_precios_price_history_v1','tampa_precios_par_v1','tampa_precios_parbudget_v1','tampa_precios_budgetlog_v1','tampa_precios_waste_v1','tampa_precios_recetas_v1','tampa_precios_recetas_seed_ver','tampa_precios_recetas_map_v1','tampa_precios_recetas_map_ver','tampa_precios_pack_v1','tampa_precios_pack_ver','monthly_budget','priceAlertThreshold','_dupIgnore','tampa_precios_blocked_cos','tampa_precios_pdf_cos','tampa_precios_co_contacts','tampa_precios_devices_v1','tampa_precios_chef_contacts','tampa_precios_alias_v1','tampa_precios_sendlog_v1','tampa_precios_az','tampa_precios_sender_v1','tampa_precios_deleted_v1','tampa_precios_pw_hash_v1','tampa_precios_guard_v1','tampa_precios_vendor_rules_v1','tampa_precios_closures_v1','tampa_precios_cutoffs_v1','tampa_precios_oos_v1','tampa_precios_agreed_v1','tampa_precios_hist_meta_v1'];
+const CLOUD_KEYS=['tampa_precios_edits_v1','tampa_precios_custom_v1','tampa_precios_companies_v1','tampa_precios_stores_v1','tampa_precios_deliverydays_v1','tampa_precios_bitacora_v1','tampa_precios_transfers_v1','tampa_precios_favorites_v1','tampa_precios_freq_v1','tampa_precios_price_history_v1','tampa_precios_par_v1','tampa_precios_parbudget_v1','tampa_precios_budgetlog_v1','tampa_precios_waste_v1','tampa_precios_recetas_v1','tampa_precios_recetas_seed_ver','tampa_precios_recetas_map_v1','tampa_precios_recetas_map_ver','tampa_precios_pack_v1','tampa_precios_pack_ver','monthly_budget','priceAlertThreshold','_dupIgnore','tampa_precios_blocked_cos','tampa_precios_pdf_cos','tampa_precios_co_contacts','tampa_precios_devices_v1','tampa_precios_chef_contacts','tampa_precios_alias_v1','tampa_precios_sendlog_v1','tampa_precios_az','tampa_precios_sender_v1','tampa_precios_deleted_v1','tampa_precios_pw_hash_v1','tampa_precios_guard_v1','tampa_precios_vendor_rules_v1','tampa_precios_closures_v1','tampa_precios_cutoffs_v1','tampa_precios_oos_v1','tampa_precios_agreed_v1','tampa_precios_hist_meta_v1','tampa_precios_substitutions_v1'];
 const CLOUD_CFG_KEY='tampa_preciospro_cloud_cfg';
 const CLOUD_ROW_ID='tampa';
 let _cloudCfg=undefined,_cloudPushT=null,_cloudApplying=false,_cloudLastRemote=0,_cloudBusy=false,_cloudPollStarted=false,_cloudSig=(function(){try{return localStorage.getItem('tampa_cloudSig')||'';}catch(e){return '';}})();

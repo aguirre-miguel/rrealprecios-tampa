@@ -24,7 +24,7 @@
   function addCloudKeys(){
     try{
       if(!Array.isArray(CLOUD_KEYS)) return;
-      [RULES_KEY, CLOSURE_KEY, CUTOFF_KEY, OOS_KEY, AGREED_KEY, META_KEY].forEach(function(k){
+      [RULES_KEY, CLOSURE_KEY, CUTOFF_KEY, OOS_KEY, AGREED_KEY, META_KEY, SUB_KEY].forEach(function(k){
         if(CLOUD_KEYS.indexOf(k)<0) CLOUD_KEYS.push(k);
       });
     }catch(e){}
@@ -81,19 +81,120 @@
     return Number(price);
   }
 
+  var SUB_KEY = 'tampa_precios_substitutions_v1';
+  var DEFAULT_SUBS = [{
+    fromIds:['ITM108','ITM109'],
+    fromMatch:'MEXICAN',
+    fromAlso:'COCA COLA',
+    toId:'ITM189',
+    toLcid:'101899',
+    label:'Coca-Cola plástico 24/20 oz'
+  }];
+  var VENDOR_DEFAULTS = [
+    {re:/all\s*american|^aa$/i, min:500, days:[1,2,3,4,5,6], cut:{time:'18:00', daysBefore:1, byDow:{5:'12:00'}}},
+    {re:/green\s*side|greenside/i, min:500, days:[1,2,3,4,5,6], cut:{time:'18:00', daysBefore:1}},
+    {re:/cosecha|lc\s*food|^lc$/i, min:700, days:[1,3,5,6], cut:{time:'17:00', daysBefore:1, byDow:{5:'13:00'}}},
+    {re:/legendary|^lm$|^leg$/i, min:750, days:[1,2,3,4,5,6], cut:{time:'18:00', daysBefore:1, byDow:{5:'12:00'}}},
+    {re:/buckhead|^bm$|^bkh$/i, min:0, days:[1,2,3,4,5], cut:{time:'17:00', daysBefore:1, byDow:{0:'15:00'}}},
+    {re:/molino|^mol$/i, cut:{time:'16:00', daysBefore:1}}
+  ];
+
+  function vendorSpec(co){
+    var name='';
+    try{ name=String((typeof CO_NAMES!=='undefined'&&CO_NAMES[co])||''); }catch(e){}
+    var hay=(String(co||'')+' '+name).trim();
+    for(var i=0;i<VENDOR_DEFAULTS.length;i++){
+      if(VENDOR_DEFAULTS[i].re.test(hay) || VENDOR_DEFAULTS[i].re.test(String(co||''))) return VENDOR_DEFAULTS[i];
+    }
+    return null;
+  }
+
   function rules(){
     var r=jget(RULES_KEY,null);
     if(!r || typeof r!=='object') r={};
     if(!r.mins || typeof r.mins!=='object') r.mins={};
     if(!Array.isArray(r.fixed)) r.fixed=[];
-    if(typeof r.agreedMode!=='boolean') r.agreedMode=false;
+    if(typeof r.agreedMode!=='boolean') r.agreedMode=true;
     return r;
   }
   function saveRules(r){ jset(RULES_KEY, r); }
-  function closures(){ var a=jget(CLOSURE_KEY,[]); return Array.isArray(a)?a:[]; }
+  function closureState(){
+    var raw=jget(CLOSURE_KEY,[]);
+    if(Array.isArray(raw)) return {global:raw.slice(), byCo:{}};
+    if(raw && typeof raw==='object'){
+      return {
+        global: Array.isArray(raw.global)?raw.global.slice():[],
+        byCo: (raw.byCo && typeof raw.byCo==='object') ? raw.byCo : {}
+      };
+    }
+    return {global:[], byCo:{}};
+  }
+  function closures(){ return closureState().global; }
   function cutoffs(){ var o=jget(CUTOFF_KEY,{}); return (o&&typeof o==='object')?o:{}; }
   function oosMap(){ var o=jget(OOS_KEY,{}); return (o&&typeof o==='object')?o:{}; }
   function agreedMap(){ var o=jget(AGREED_KEY,{}); return (o&&typeof o==='object')?o:{}; }
+  function agreedEntry(id){
+    var v=agreedMap()[id];
+    if(!v) return null;
+    if(typeof v==='string'){
+      var p=v.split('|');
+      return {co:p[0].trim(), fallback:(p[1]||'').trim()};
+    }
+    if(typeof v==='object') return {co:String(v.co||'').trim(), fallback:String(v.fallback||'').trim()};
+    return null;
+  }
+  function substitutions(){
+    var a=jget(SUB_KEY,null);
+    return Array.isArray(a)?a:DEFAULT_SUBS.slice();
+  }
+
+  function mergeDefaults(){
+    var changed=false;
+    var r=jget(RULES_KEY,null);
+    if(!r || typeof r!=='object') r={};
+    if(!r.mins || typeof r.mins!=='object') r.mins={};
+    if(!Array.isArray(r.fixed)) r.fixed=[];
+    if(typeof r.agreedMode!=='boolean'){ r.agreedMode=true; changed=true; }
+    keys().forEach(function(co){
+      var spec=vendorSpec(co);
+      if(!spec) return;
+      if(spec.min>0 && r.mins[co]==null){ r.mins[co]=spec.min; changed=true; }
+    });
+    if(changed || !localStorage.getItem(RULES_KEY)) jset(RULES_KEY, r);
+
+    var cuts=cutoffs();
+    var cutChanged=false;
+    keys().forEach(function(co){
+      var spec=vendorSpec(co);
+      if(!spec || !spec.cut) return;
+      if(!cuts[co] || !cuts[co].time){
+        cuts[co]=JSON.parse(JSON.stringify(spec.cut));
+        cutChanged=true;
+      } else if(spec.cut.byDow && !cuts[co].byDow){
+        cuts[co].byDow=JSON.parse(JSON.stringify(spec.cut.byDow));
+        cutChanged=true;
+      }
+    });
+    if(cutChanged) jset(CUTOFF_KEY, cuts);
+
+    try{
+      if(typeof DELIVERY_DAYS==='object' && DELIVERY_DAYS){
+        var dayChanged=false;
+        keys().forEach(function(co){
+          var spec=vendorSpec(co);
+          if(!spec || !spec.days) return;
+          var cur=DELIVERY_DAYS[co];
+          if(!Array.isArray(cur) || !cur.length){
+            DELIVERY_DAYS[co]=spec.days.slice();
+            dayChanged=true;
+          }
+        });
+        if(dayChanged && typeof saveDeliveryDays==='function') saveDeliveryDays();
+      }
+    }catch(e){}
+
+    if(!localStorage.getItem(SUB_KEY)) jset(SUB_KEY, DEFAULT_SUBS.slice());
+  }
 
   function ymd(d){ return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'); }
   function nthWeekday(year, month, weekday, n){
@@ -116,8 +217,13 @@
   function isClosed(dateStr){
     var y=parseInt(String(dateStr||'').slice(0,4),10);
     if(usHolidays(y).indexOf(dateStr)>=0) return 'feriado';
-    if(closures().indexOf(dateStr)>=0) return 'cierre';
+    if(closureState().global.indexOf(dateStr)>=0) return 'cierre';
     return '';
+  }
+  function vendorClosed(co, dateStr){
+    if(closureState().global.indexOf(dateStr)>=0) return true;
+    var list=closureState().byCo[co];
+    return Array.isArray(list) && list.indexOf(dateStr)>=0;
   }
   function deliveryDate(){
     var el=document.getElementById('orderDeliveryDate');
@@ -132,6 +238,18 @@
       return days.indexOf(day)>=0;
     }catch(e){ return null; }
   }
+  function cutoffTime(co, deliv){
+    var c=cutoffs()[co];
+    if(!c || !c.time) return '';
+    var daysBefore=Number(c.daysBefore);
+    if(!isFinite(daysBefore)) daysBefore=1;
+    var d=new Date(deliv+'T12:00:00');
+    d.setDate(d.getDate()-daysBefore);
+    var dow=d.getDay();
+    if(c.byDow && c.byDow[dow]) return String(c.byDow[dow]);
+    if(c.byDow && c.byDow[String(dow)]) return String(c.byDow[String(dow)]);
+    return String(c.time);
+  }
   function cutoffPassed(co, deliv){
     var c=cutoffs()[co];
     if(!c || !c.time) return false;
@@ -139,7 +257,7 @@
     if(!isFinite(daysBefore)) daysBefore=1;
     var d=new Date(deliv+'T12:00:00');
     d.setDate(d.getDate()-daysBefore);
-    var parts=String(c.time).split(':');
+    var parts=String(cutoffTime(co, deliv)||c.time).split(':');
     d.setHours(parseInt(parts[0],10)||0, parseInt(parts[1],10)||0, 0, 0);
     return Date.now()>d.getTime();
   }
@@ -158,34 +276,70 @@
     }
     return null;
   }
-  function resolveFixed(item, delivDay){
+  function vendorOpen(co, delivDay, deliv){
+    if(deliv && vendorClosed(co, deliv)) return false;
+    var ok=deliversOn(co, delivDay);
+    return ok!==false;
+  }
+  function resolvePrefer(primary, fallback, delivDay, deliv){
+    if(!primary) return '';
+    if(vendorOpen(primary, delivDay, deliv)) return primary;
+    if(fallback && vendorOpen(fallback, delivDay, deliv)) return fallback;
+    return '';
+  }
+  function resolveFixed(item, delivDay, deliv){
     var r=fixedRule(item);
     if(!r) return '';
-    var primary=r.co;
-    var ok=deliversOn(primary, delivDay);
-    if(ok===false && r.fallback){
-      var fb=deliversOn(r.fallback, delivDay);
-      if(fb!==false) return r.fallback;
-    }
-    return primary;
+    return resolvePrefer(r.co, r.fallback, delivDay, deliv) || r.co;
+  }
+  function resolveAgreed(item, delivDay, deliv){
+    if(!rules().agreedMode) return '';
+    var e=agreedEntry(item.id);
+    if(!e || !e.co) return '';
+    return resolvePrefer(e.co, e.fallback, delivDay, deliv);
   }
 
-  function availablePrices(item){
+  function availablePrices(item, deliv){
     var prices={};
     try{ prices=coPick(item); }catch(e){ prices={}; }
+    var day=deliv || deliveryDate();
     return Object.keys(prices).filter(function(co){
       if(prices[co]==null) return false;
       try{ if(_isCoBlocked(co)) return false; }catch(e){}
       if(isOos(item, co)) return false;
+      if(vendorClosed(co, day)) return false;
       return true;
     }).map(function(co){ return [co, Number(prices[co])]; });
   }
 
-  function chooseVendor(item, delivDay){
-    var avail=availablePrices(item);
+  function caseEquiv(item, co, price, refCo){
+    var pk=packOf(item, co);
+    var ref=packOf(item, refCo);
+    if(pk && ref && pk.q>0 && ref.q>0) return Number(price) * (ref.q / pk.q);
+    return Number(price);
+  }
+  function savingsFlag(item, prefer, avail){
+    var pref=avail.find(function(kv){ return kv[0]===prefer; });
+    if(!pref) return null;
+    var prefCase=caseEquiv(item, prefer, pref[1], prefer);
+    var cheaper=null;
+    avail.forEach(function(kv){
+      if(kv[0]===prefer) return;
+      var otherCase=caseEquiv(item, kv[0], kv[1], prefer);
+      var save=prefCase-otherCase;
+      if(save>=5 && (!cheaper || save>cheaper.save)){
+        cheaper={agreed:prefer, other:kv[0], save:save, agreedPrice:pref[1], otherPrice:kv[1], agreedCase:prefCase, otherCase:otherCase};
+      }
+    });
+    return cheaper;
+  }
+
+  function chooseVendor(item, delivDay, deliv){
+    deliv=deliv || deliveryDate();
+    var avail=availablePrices(item, deliv);
     if(!avail.length) return null;
-    var agreed=rules().agreedMode ? (agreedMap()[item.id]||'') : '';
-    var fixed=resolveFixed(item, delivDay);
+    var agreed=resolveAgreed(item, delivDay, deliv);
+    var fixed=agreed ? '' : resolveFixed(item, delivDay, deliv);
     var prefer=agreed || fixed;
     var best=null;
     avail.forEach(function(kv){
@@ -198,23 +352,57 @@
     if(prefer){
       var pref=avail.find(function(kv){ return kv[0]===prefer; });
       if(pref){
-        if(agreed){
-          var cheaper=avail.filter(function(kv){ return kv[0]!==prefer && (pref[1]-kv[1])>=5; })
-            .sort(function(a,b){ return a[1]-b[1]; })[0];
-          if(cheaper) flag={agreed:prefer, other:cheaper[0], save:pref[1]-cheaper[1], agreedPrice:pref[1], otherPrice:cheaper[1]};
-          best={co:prefer, price:pref[1], score:unitPrice(item, prefer, pref[1]), flag:flag};
-        } else {
-          best={co:prefer, price:pref[1], score:unitPrice(item, prefer, pref[1])};
-        }
+        flag=savingsFlag(item, prefer, avail);
+        best={co:prefer, price:pref[1], score:unitPrice(item, prefer, pref[1]), flag:flag};
       }
     }
     best.flag=flag;
     return best;
   }
 
+  function catalogRow(id, lcid){
+    var rows=[];
+    try{ rows=data||[]; }catch(e){ rows=[]; }
+    for(var i=0;i<rows.length;i++){
+      var r=rows[i];
+      if(!r || r.cat) continue;
+      if(id && r.id===id) return r;
+      if(lcid && String(r.lcid||'')===String(lcid)) return r;
+    }
+    return null;
+  }
+  function applySubstitution(item){
+    var name=String(item.d||'').toUpperCase();
+    var subs=substitutions();
+    for(var i=0;i<subs.length;i++){
+      var s=subs[i];
+      var idHit=Array.isArray(s.fromIds) && s.fromIds.indexOf(item.id)>=0;
+      var nameHit=s.fromMatch && name.indexOf(String(s.fromMatch).toUpperCase())>=0 && (!s.fromAlso || name.indexOf(String(s.fromAlso).toUpperCase())>=0);
+      if(!idHit && !nameHit) continue;
+      if(item.id===s.toId) continue;
+      var row=catalogRow(s.toId, s.toLcid);
+      if(!row) continue;
+      var next=Object.assign({}, item);
+      next._subFrom={id:item.id, d:item.d};
+      next.id=row.id;
+      next.d=row.d;
+      next.lcid=row.lcid;
+      keys().forEach(function(k){ if(row[k]!=null) next[k]=row[k]; });
+      return next;
+    }
+    return item;
+  }
+
+  function setLastAnalysis(value){
+    try{ lastAnalysis=value; }catch(e){}
+    try{ window.lastAnalysis=value; }catch(e){}
+  }
+
   window.analyzeOrder=function(){
     if(!orderItems.length) return;
-    if(!getLocation()){
+    var loc='';
+    try{ loc=getLocation(); }catch(e){ loc=''; }
+    if(!loc){
       var sel=document.getElementById('orderLocation');
       if(sel){ sel.style.border='2px solid #e74c3c'; sel.focus(); setTimeout(function(){ sel.style.border=''; },2500); }
       toast('⚠️ Selecciona la locación primero'); return;
@@ -222,18 +410,43 @@
     var deliv=deliveryDate();
     var delivDay=new Date(deliv+'T12:00:00').getDay();
     var closed=isClosed(deliv);
-    var byCompany={}; keys().forEach(function(k){ byCompany[k]=[]; });
-    var validItems=orderItems.filter(function(i){ return !i.notFound; });
+    var totals={}, counts={}, best={}, byCompany={};
+    keys().forEach(function(k){ totals[k]=0; counts[k]=0; best[k]=0; byCompany[k]=[]; });
+    var noPriceItems=[];
+    var sinDonde=[];
     var assigned=[];
     var flags=[];
-    validItems.forEach(function(item){
-      var pick=chooseVendor(item, delivDay);
-      if(!pick){ item._why=availablePrices(item).length?'blocked':'noprice'; return; }
+    var subs=[];
+    orderItems.forEach(function(raw){
+      if(raw.notFound) return;
+      var item=applySubstitution(raw);
+      if(item._subFrom){
+        raw._subTo=item.id;
+        subs.push(item);
+      }
+      var priced=keys().some(function(k){ return item[k]!=null; });
+      if(!priced){ raw._why='noprice'; item._why='noprice'; noPriceItems.push(item); return; }
+      var avail=availablePrices(item, deliv);
+      keys().forEach(function(co){
+        if(item[co]==null) return;
+        try{ if(_isCoBlocked(co)) return; }catch(e){}
+        if(vendorClosed(co, deliv)) return;
+        totals[co]+=Number(item[co])*Number(item.qty||0);
+        counts[co]++;
+      });
+      if(!avail.length){ raw._why='blocked'; item._why='blocked'; sinDonde.push(item); return; }
+      var pick=chooseVendor(item, delivDay, deliv);
+      if(!pick){ raw._why='blocked'; item._why='blocked'; sinDonde.push(item); return; }
       var row=Object.assign({}, item, {bestPrice:pick.price, bestCo:pick.co, unitBest:pick.score, pack:packOf(item, pick.co), flag:pick.flag});
       byCompany[pick.co].push(row);
+      best[pick.co]++;
       assigned.push(row);
       if(pick.flag) flags.push(row);
     });
+
+    var validCos=Object.keys(totals).filter(function(k){ return totals[k]>0; }).map(function(k){ return [k, totals[k]]; });
+    var winnerCo=validCos.length?validCos.reduce(function(a,b){ return a[1]<b[1]?a:b; })[0]:null;
+    var nfItems=orderItems.filter(function(i){ return i.notFound; }).concat(noPriceItems, sinDonde);
 
     var mins=rules().mins||{};
     var assignedTotals={}; keys().forEach(function(k){ assignedTotals[k]=0; });
@@ -242,40 +455,31 @@
     keys().forEach(function(co){
       var min=Number(mins[co]||0);
       if(!(min>0) || !(assignedTotals[co]>0) || assignedTotals[co]>=min) return;
-      var fill=[], fillGain=0;
-      assigned.forEach(function(row){
-        if(row.bestCo===co) return;
-        if(row[co]==null || isOos(row, co)) return;
-        try{ if(_isCoBlocked(co)) return; }catch(e){}
-        if(deliversOn(co, delivDay)===false) return;
-        if(Number(row[co])<=Number(row.bestPrice)+0.001){
-          fill.push(row);
-          fillGain+=Number(row[co])*Number(row.qty||0);
-        }
-      });
-      proposals.push({co:co, min:min, total:assignedTotals[co], canFill:assignedTotals[co]+fillGain>=min, fill:fill});
+      proposals.push({co:co, min:min, total:assignedTotals[co]});
     });
 
     var box=document.getElementById('deliveryWarn');
     if(box){
       var dN=['domingo','lunes','martes','miércoles','jueves','viernes','sábado'];
       var html='';
-      if(closed) html+='<div style="font-weight:700">⚠️ La fecha de entrega '+esc(deliv)+' cae en '+closed+'. Confirma si el proveedor trabaja ese día.</div>';
+      if(closed) html+='<div style="font-weight:700">⚠️ La fecha de entrega '+esc(deliv)+' cae en '+closed+'.</div>';
+      if(closureState().global.indexOf(deliv)>=0) html+='<div style="font-weight:700">Cierre general: ningún proveedor recibe líneas ese día.</div>';
       keys().forEach(function(co){
+        if(vendorClosed(co, deliv) && closureState().global.indexOf(deliv)<0) html+='<div style="margin-top:4px;font-weight:700">'+esc(coName(co))+' está cerrado el '+esc(deliv)+' y no recibe líneas.</div>';
         if(!byCompany[co] || !byCompany[co].length) return;
         var daysUnset=deliversOn(co, delivDay)===null;
         if(daysUnset) html+='<div style="margin-top:4px">'+esc(coName(co))+': días de entrega <b>por configurar</b>.</div>';
         else if(deliversOn(co, delivDay)===false) html+='<div style="margin-top:4px;font-weight:700">⚠️ '+esc(coName(co))+' no entrega el '+dN[delivDay]+'.</div>';
-        if(cutoffPassed(co, deliv)) html+='<div style="margin-top:4px;font-weight:700">⚠️ Ya pasó el corte de pedido de '+esc(coName(co))+' para el '+esc(deliv)+'.</div>';
-        else if(!cutoffs()[co] || !cutoffs()[co].time) html+='<div style="margin-top:2px;color:#64748b">'+esc(coName(co))+': hora de corte <b>por configurar</b>.</div>';
+        if(cutoffPassed(co, deliv)) html+='<div style="margin-top:4px;font-weight:700">⚠️ Ya pasó el corte de pedido de '+esc(coName(co))+' para el '+esc(deliv)+' ('+esc(cutoffTime(co, deliv))+').</div>';
       });
       proposals.forEach(function(p){
         html+='<div style="margin-top:8px;font-weight:700">⚠️ '+esc(coName(p.co))+' queda en '+money(p.total)+' y el mínimo es '+money(p.min)+'.</div>';
-        if(p.canFill) html+='<div>Se puede completar sin subir precio con productos que ese proveedor entrega ese día.</div>';
-        else html+='<div>No alcanza el mínimo con proveedores que entregan ese día.</div>';
       });
       flags.forEach(function(row){
-        html+='<div style="margin-top:6px">⚑ '+esc(dispName(row.d))+': el proveedor acordado es '+esc(coName(row.flag.agreed))+' ('+money(row.flag.agreedPrice)+'). '+esc(coName(row.flag.other))+' está '+money(row.flag.save)+' más barato por caja.</div>';
+        html+='<div style="margin-top:6px">⚑ '+esc(dispName(row.d))+': se mantiene '+esc(coName(row.flag.agreed))+'. '+esc(coName(row.flag.other))+' está '+money(row.flag.save)+' más barato por caja, comparando empaque.</div>';
+      });
+      subs.forEach(function(item){
+        html+='<div style="margin-top:6px">Sustitución: '+esc(dispName(item._subFrom.d))+' → '+esc(dispName(item.d))+' (LC 101899).</div>';
       });
       if(html){ box.innerHTML=html; box.style.display='block'; }
       else { box.style.display='none'; box.innerHTML=''; }
@@ -283,31 +487,60 @@
 
     var cards='';
     keys().forEach(function(co){
-      if(!assignedTotals[co]) return;
-      cards+='<div class="sc"><h3>'+esc(coName(co))+'</h3><div class="tot">'+money(assignedTotals[co])+'</div><div class="sub">'+(byCompany[co]||[]).length+' ítems</div></div>';
+      if(!totals[co]) return;
+      cards+='<div class="sc'+(co===winnerCo?' win':'')+'"><h3>'+esc(coName(co))+'</h3><div class="tot">'+money(totals[co])+'</div><div class="sub">'+counts[co]+' ítems · '+best[co]+' más barato</div></div>';
     });
     var grid=document.getElementById('summaryGrid');
     if(grid) grid.innerHTML=cards;
 
     var det='';
-    assigned.forEach(function(item){
-      det+='<tr><td>'+esc(dispName(item.d))+(item.flag?' ⚑':'')+'</td><td class="num">'+item.qty+'</td>';
+    orderItems.forEach(function(raw){
+      if(raw.notFound) return;
+      var item=applySubstitution(raw);
+      if(!keys().some(function(k){ return item[k]!=null; }) && !raw._why) return;
+      var pick=raw._why ? null : chooseVendor(item, delivDay, deliv);
+      det+='<tr><td>'+esc(dispName(item.d))+(item._subFrom?' ↔':'')+(pick&&pick.flag?' ⚑':'')+'</td><td class="num">'+item.qty+'</td>';
       keys().forEach(function(co){
         var v=item[co];
+        if(vendorClosed(co, deliv)){ det+='<td class="num" style="color:#cbd5e1">cerrado</td>'; return; }
         if(v==null || isOos(item, co)){ det+='<td class="num" style="color:#cbd5e1">'+(isOos(item, co)?'agotado':'—')+'</td>'; return; }
         var pk=packOf(item, co);
         var extra=pk?('<div style="font-size:10px;color:#64748b">'+money(v/pk.q)+' / '+esc(pk.u||'u')+'</div>'):'';
-        det+='<td class="num"><span class="'+(co===item.bestCo?'green':'')+'">'+money(v)+'</span>'+extra+'</td>';
+        det+='<td class="num"><span class="'+(pick&&co===pick.co?'green':'')+'">'+money(v)+'</span>'+extra+'</td>';
       });
-      det+='<td>'+esc(coName(item.bestCo))+'</td></tr>';
+      det+='<td>'+(pick?esc(coName(pick.co)):'—')+'</td></tr>';
     });
     var head=document.getElementById('resultHeadRow');
     if(head) head.innerHTML='<th>Producto</th><th>Cant.</th>'+keys().map(function(k){ return '<th>'+esc(coName(k))+'</th>'; }).join('')+'<th>Recomendación</th>';
     var tb=document.getElementById('resultTbody');
     if(tb) tb.innerHTML=det;
+
+    var nfs=document.getElementById('notFoundSection');
+    var notes=document.getElementById('notesContent');
+    if(nfs && notes){
+      if(nfItems.length){
+        notes.innerHTML=nfItems.map(function(i){
+          var why=i._why==='blocked'?'su proveedor está cerrado, bloqueado o no entrega':'sin precio en ninguna compañía';
+          if(i.notFound) why='no encontrado';
+          return '<div>□ '+esc(i.d)+' ×'+i.qty+' — '+why+'</div>';
+        }).join('');
+        nfs.style.display='block';
+      } else {
+        nfs.style.display='none';
+        notes.innerHTML='';
+      }
+    }
+
+    var analysis={totals:totals, byCompany:byCompany, noPrice:nfItems, winnerCo:winnerCo, orderItems:orderItems.slice()};
+    setLastAnalysis(analysis);
+    try{ if(typeof showSavings==='function') showSavings(assigned); }catch(e){}
+    try{ if(typeof saveToHistory==='function') saveToHistory(totals, winnerCo, validCos); }catch(e){}
+    try{ if(typeof trackOrderFreq==='function') trackOrderFreq(orderItems); }catch(e){}
+    try{ if(typeof syncSheets==='function') setTimeout(syncSheets, 1000); }catch(e){}
     var res=document.getElementById('analysisResult');
     if(res) res.style.display='block';
     try{ if(typeof renderOrderSendBar==='function') renderOrderSendBar(); }catch(e){}
+    return analysis;
   };
 
   window.openVendorRules=function(){
@@ -326,19 +559,23 @@
         +'<label style="display:flex;justify-content:space-between;gap:8px;font-size:12px;margin-top:4px">Mínimo $ <input data-min="'+co+'" type="number" min="0" step="1" placeholder="por configurar" value="'+(min>0?min:'')+'" style="width:110px"></label>'
         +'<label style="display:flex;justify-content:space-between;gap:8px;font-size:12px;margin-top:4px">Corte (hora) <input data-cut="'+co+'" type="time" value="'+(cut.time||'')+'" style="width:110px"></label>'
         +'<label style="display:flex;justify-content:space-between;gap:8px;font-size:12px;margin-top:4px">Días antes <input data-before="'+co+'" type="number" min="0" step="1" placeholder="por configurar" value="'+(cut.daysBefore!=null?cut.daysBefore:'')+'" style="width:110px"></label>'
+        +'<label style="display:flex;justify-content:space-between;gap:8px;font-size:12px;margin-top:4px">Corte viernes <input data-fri="'+co+'" type="time" value="'+((cut.byDow&&(cut.byDow[5]||cut.byDow['5']))||'')+'" style="width:110px"></label>'
+        +'<label style="display:flex;justify-content:space-between;gap:8px;font-size:12px;margin-top:4px">Corte domingo <input data-sun="'+co+'" type="time" value="'+((cut.byDow&&(cut.byDow[0]||cut.byDow['0']))||'')+'" style="width:110px"></label>'
         +'</div>';
     }).join('') || '<div style="font-size:12px;color:#64748b">No hay proveedores cargados. Quedan por configurar.</div>';
     ov.innerHTML='<div style="background:#fff;border-radius:14px;max-width:540px;width:100%;padding:16px;max-height:86vh;overflow:auto">'
       +'<b>Reglas de pedido · Tampa</b>'
-      +'<div style="font-size:12px;color:#475569;margin:6px 0 8px">Los valores vacíos quedan por configurar. No se inventan mínimos ni horarios.</div>'
+      +'<div style="font-size:12px;color:#475569;margin:6px 0 8px">Los valores ya guardados no se pisan. Un cierre de proveedor bloquea sus líneas ese día.</div>'
       +'<label style="font-size:12px"><input id="_agreedMode" type="checkbox" '+(r.agreedMode?'checked':'')+'> Modo proveedor acordado: solo avisa si otro está $5 o más barato por caja</label>'
       +rows
-      +'<div style="margin-top:10px;font-size:12px;font-weight:700">Cierres (AAAA-MM-DD, uno por línea)</div>'
+      +'<div style="margin-top:10px;font-size:12px;font-weight:700">Cierres generales (AAAA-MM-DD, uno por línea). Bloquean a todos.</div>'
       +'<textarea id="_clTxt" style="width:100%;height:64px">'+esc(closures().join('\n'))+'</textarea>'
+      +'<div style="margin-top:10px;font-size:12px;font-weight:700">Cierres por proveedor: proveedor=AAAA-MM-DD</div>'
+      +'<textarea id="_clCoTxt" style="width:100%;height:64px">'+esc(Object.keys(closureState().byCo).map(function(co){ return (closureState().byCo[co]||[]).map(function(d){ return co+'='+d; }).join('\n'); }).filter(Boolean).join('\n'))+'</textarea>'
       +'<div style="margin-top:10px;font-size:12px;font-weight:700">Regla fija: texto=proveedor o texto=proveedor|respaldo</div>'
       +'<textarea id="_fxTxt" style="width:100%;height:64px" placeholder="STRAWS=proveedor|respaldo">'+esc((r.fixed||[]).map(function(x){ return (x.match||x.id)+'='+x.co+(x.fallback?('|'+x.fallback):''); }).join('\n'))+'</textarea>'
-      +'<div style="margin-top:10px;font-size:12px;font-weight:700">Proveedor acordado: id=proveedor</div>'
-      +'<textarea id="_agTxt" style="width:100%;height:54px">'+esc(Object.keys(agreedMap()).map(function(id){ return id+'='+agreedMap()[id]; }).join('\n'))+'</textarea>'
+      +'<div style="margin-top:10px;font-size:12px;font-weight:700">Proveedor acordado: id=proveedor o id=proveedor|respaldo</div>'
+      +'<textarea id="_agTxt" style="width:100%;height:54px">'+esc(Object.keys(agreedMap()).map(function(id){ var e=agreedEntry(id); return id+'='+(e?e.co:'')+(e&&e.fallback?('|'+e.fallback):''); }).join('\n'))+'</textarea>'
       +'<div style="margin-top:10px;font-size:12px;font-weight:700">Agotado en proveedor: id=proveedor</div>'
       +'<textarea id="_oosTxt" style="width:100%;height:54px">'+esc(Object.keys(oosMap()).map(function(id){ return (oosMap()[id]||[]).map(function(co){ return id+'='+co; }).join('\n'); }).filter(Boolean).join('\n'))+'</textarea>'
       +'<div style="margin-top:10px;font-size:12px;font-weight:700">Empaque por proveedor: id=proveedor=cantidad=unidad</div>'
@@ -356,7 +593,14 @@
       ov.querySelectorAll('[data-cut]').forEach(function(inp){
         var co=inp.getAttribute('data-cut');
         var beforeEl=ov.querySelector('[data-before="'+co+'"]');
-        if(inp.value) nextCuts[co]={time:inp.value, daysBefore: beforeEl && beforeEl.value!=='' ? Number(beforeEl.value) : 1};
+        if(inp.value){
+          var prev=cutoffs()[co]||{};
+          nextCuts[co]={time:inp.value, daysBefore: beforeEl && beforeEl.value!=='' ? Number(beforeEl.value) : 1, byDow: Object.assign({}, prev.byDow||{})};
+          var friEl=ov.querySelector('[data-fri="'+co+'"]');
+          var sunEl=ov.querySelector('[data-sun="'+co+'"]');
+          if(friEl && friEl.value) nextCuts[co].byDow[5]=friEl.value; else delete nextCuts[co].byDow[5];
+          if(sunEl && sunEl.value) nextCuts[co].byDow[0]=sunEl.value; else delete nextCuts[co].byDow[0];
+        }
       });
       var fixed=[];
       (document.getElementById('_fxTxt').value||'').split(/\n/).forEach(function(ln){
@@ -387,7 +631,16 @@
       });
       try{ if(typeof savePack==='function') savePack(pack); else jset(PACK_KEY, pack); }catch(e){ jset(PACK_KEY, pack); }
       saveRules({mins:mins, fixed:fixed, agreedMode:!!document.getElementById('_agreedMode').checked});
-      jset(CLOSURE_KEY, (document.getElementById('_clTxt').value||'').split(/\n/).map(function(s){ return s.trim(); }).filter(Boolean));
+      var byCoClose={};
+      var coCloseEl=document.getElementById('_clCoTxt');
+      ((coCloseEl&&coCloseEl.value)||'').split(/\n/).forEach(function(ln){
+        var p=ln.split('='); if(p.length<2) return;
+        var co=p[0].trim(), day=p[1].trim();
+        if(!co||!day) return;
+        byCoClose[co]=byCoClose[co]||[];
+        if(byCoClose[co].indexOf(day)<0) byCoClose[co].push(day);
+      });
+      jset(CLOSURE_KEY, {global:(document.getElementById('_clTxt').value||'').split(/\n/).map(function(s){ return s.trim(); }).filter(Boolean), byCo:byCoClose});
       jset(CUTOFF_KEY, nextCuts);
       jset(AGREED_KEY, agreed);
       jset(OOS_KEY, oos);
@@ -451,10 +704,11 @@
   function boot(){
     addCloudKeys();
     wrapHistory();
-    setTimeout(function(){ dailySnapshot(); }, 2200);
+    try{ mergeDefaults(); }catch(e){}
+    setTimeout(function(){ try{ mergeDefaults(); }catch(e){} dailySnapshot(); }, 2200);
   }
   if(document.readyState==='loading') document.addEventListener('DOMContentLoaded', boot);
   else boot();
 
-  window._ppTest={parsePackFromName:parsePackFromName, packOf:packOf, unitPrice:unitPrice, isClosed:isClosed, chooseVendor:chooseVendor, deliversOn:deliversOn, cutoffPassed:cutoffPassed};
+  window._ppTest={parsePackFromName:parsePackFromName, packOf:packOf, unitPrice:unitPrice, isClosed:isClosed, vendorClosed:vendorClosed, chooseVendor:chooseVendor, deliversOn:deliversOn, cutoffPassed:cutoffPassed, cutoffTime:cutoffTime, mergeDefaults:mergeDefaults, applySubstitution:applySubstitution, rules:rules, caseEquiv:caseEquiv};
 })();
