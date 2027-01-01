@@ -36,6 +36,15 @@ function resp(status, body, range){
     json: function(){ return Promise.resolve(body); }
   };
 }
+function pgStamp(v){
+  const t = Date.parse(String(v || ''));
+  if (isNaN(t)) return String(v || '');
+  return new Date(t).toISOString().replace('Z', '+00:00');
+}
+function sameStamp(a, b){
+  const ta = Date.parse(String(a || '')), tb = Date.parse(String(b || ''));
+  return !isNaN(ta) && !isNaN(tb) && ta === tb;
+}
 function fakeFetch(url, opts){
   opts = opts || {};
   const m = (opts.method || 'GET').toUpperCase();
@@ -45,22 +54,22 @@ function fakeFetch(url, opts){
   const clone = function(o){ return JSON.parse(JSON.stringify(o)); };
   if (m === 'GET'){
     if (!SERVER.row) return Promise.resolve(resp(200, []));
-    if (q.select === 'updated_at') return Promise.resolve(resp(200, [{updated_at: SERVER.row.updated_at}]));
+    if (q.select === 'updated_at') return Promise.resolve(resp(200, [{updated_at: pgStamp(SERVER.row.updated_at)}]));
     return Promise.resolve(resp(200, [clone(SERVER.row)]));
   }
   if (SERVER.beforeWrite){ const f = SERVER.beforeWrite; SERVER.beforeWrite = null; f(); }
   if (m === 'PATCH'){
     if (SERVER.patchStatus !== 200) return Promise.resolve(resp(SERVER.patchStatus, {message:'no'}));
     const b = JSON.parse(opts.body), cond = q.updated_at || '';
-    const match = SERVER.row && (cond === 'is.null' ? !SERVER.row.updated_at : cond === 'eq.' + SERVER.row.updated_at);
+    const match = SERVER.row && (cond === 'is.null' ? !SERVER.row.updated_at : sameStamp(cond.replace(/^eq\./, ''), SERVER.row.updated_at));
     if (!match) return Promise.resolve(resp(204, null, '*/0'));
-    SERVER.row.data = b.data; SERVER.row.updated_at = b.updated_at;
+    SERVER.row.data = b.data; SERVER.row.updated_at = pgStamp(b.updated_at);
     return Promise.resolve(resp(204, null, '0-0/1'));
   }
   if (m === 'POST'){
     if (SERVER.row) return Promise.resolve(resp(409, {message:'duplicate'}));
     const arr = JSON.parse(opts.body);
-    SERVER.row = {id:'tampa', data: arr[0].data, updated_at: arr[0].updated_at};
+    SERVER.row = {id:'tampa', data: arr[0].data, updated_at: pgStamp(arr[0].updated_at)};
     return Promise.resolve(resp(201, null, '*/1'));
   }
   return Promise.resolve(resp(400, null));
@@ -251,6 +260,34 @@ async function twoDevices(){
     ok(later.every(function(c){ return c.indexOf('select=data') < 0; }), 'si no cambió, no baja data');
     ok(SRC.indexOf("return=minimal") >= 0 && SRC.indexOf('return=representation') < 0, 'las escrituras piden return=minimal');
     ok(SRC.indexOf('_CLOUD_POLL_MIN=5*60*1000') >= 0 && SRC.indexOf('document.hidden') >= 0, 'el sondeo espera 5 minutos y se detiene si la pestaña está oculta');
+  });
+
+  await scenario('11. Tras el propio guardado no se vuelve a bajar la fila', async function(){
+    const d = await twoDevices(), A = d[0];
+    ok(/\+00:00$/.test(SERVER.row.updated_at), 'el mock devuelve updated_at en formato Postgres');
+    const before = SERVER.calls.length;
+    await A.pull(false);
+    const later = SERVER.calls.slice(before);
+    ok(later.every(function(c){ return c.indexOf('select=data') < 0; }), 'aunque el formato sea +00:00, no se baja data otra vez');
+  });
+
+  await scenario('12. Un guardado local no baja la fila si updated_at no cambió', async function(){
+    const d = await twoDevices(), A = d[0];
+    A.item('ITM001').lc = 2.61; A.save(); tick();
+    const before = SERVER.calls.length;
+    await A.push(true);
+    const later = SERVER.calls.slice(before);
+    ok(later.some(function(c){ return c.indexOf('PATCH') === 0; }), 'el guardado hace PATCH condicional');
+    ok(later.every(function(c){ return c.indexOf('select=data') < 0; }), 'si updated_at coincide, no baja data antes de escribir');
+    ok(cloudEdits().ITM001.lc === 2.61, 'el precio local sí quedó en la nube');
+  });
+
+  await scenario('13. Heartbeat, historial y catálogo de Atlanta', async function(){
+    ok(/function\(\)\{\s*try\{\s*if\(typeof cloudOn!=='function'\|\|!cloudOn\(\)\)return;\s*if\(typeof document!=='undefined' && document.hidden\) return;/.test(SRC), 'el heartbeat no escribe con la pestaña oculta');
+    ok(SRC.indexOf('tampa_devBeat_') >= 0, 'el heartbeat queda limitado a una vez al día');
+    ok(SRC.indexOf("select=data,updated_at',{headers:hdr}") < 0 && SRC.indexOf('data->') >= 0, 'el catálogo de Atlanta pide solo los campos necesarios');
+    const plus = fs.readFileSync(path.join(__dirname, '..', 'js', 'preciospro-plus.js'), 'utf8');
+    ok(plus.indexOf("if(k!=='date')") >= 0, 'el historial compara precios y no la fecha');
   });
 
   console.log('\nRESULTADO: ' + pass + ' ok, ' + fail + ' fallas');

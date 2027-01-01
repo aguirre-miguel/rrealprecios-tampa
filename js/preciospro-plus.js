@@ -674,9 +674,11 @@
   }
   var histQueue=[];
   var histTimer=null;
-  var histSent={};
+  var histSent=(function(){ try{ var o=JSON.parse(localStorage.getItem('tampa_hist_sent_v1')||'{}'); return (o&&typeof o==='object')?o:{}; }catch(e){ return {}; } })();
   function histSig(entry){
-    try{ return JSON.stringify(entry||{}); }catch(e){ return ''; }
+    var copy={};
+    Object.keys(entry||{}).forEach(function(k){ if(k!=='date') copy[k]=entry[k]; });
+    try{ return JSON.stringify(copy); }catch(e){ return ''; }
   }
   function queueHistoryEvent(id, entry){
     var sig=histSig(entry);
@@ -692,7 +694,7 @@
       if(typeof cloudOn!=='function' || !cloudOn()) return;
       var rows=batch.map(function(x){ return {market:MARKET, product_id:x.id, recorded_at:x.entry.date, prices:x.entry}; });
       var r=await cloudRest('/rest/v1/price_history_events',{method:'POST',headers:{'Prefer':'return=minimal'},body:JSON.stringify(rows)});
-      if(r && r.ok) batch.forEach(function(x){ histSent[x.id]=x.sig; });
+      if(r && r.ok){ batch.forEach(function(x){ histSent[x.id]=x.sig; }); try{ localStorage.setItem('tampa_hist_sent_v1', JSON.stringify(histSent)); }catch(e){} }
       else if(r && r.status===404) setSnapStatus('La tabla price_history_events todavía no existe. El historial sigue en la fila tampa.');
     }catch(e){}
   }

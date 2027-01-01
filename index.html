@@ -2770,6 +2770,31 @@ function _cloudUpdatedCount(r){
     return m ? Number(m[1]) : null;
   }catch(e){ return null; }
 }
+function _cloudStampMs(v){
+  const t=Date.parse(String(v||''));
+  return isNaN(t)?NaN:t;
+}
+function _cloudSameStamp(a,b){
+  if(!a||!b) return false;
+  if(String(a)===String(b)) return true;
+  const ta=_cloudStampMs(a), tb=_cloudStampMs(b);
+  return !isNaN(ta)&&!isNaN(tb)&&ta===tb;
+}
+function _cloudUnknownLoad(){
+  try{ const o=JSON.parse(localStorage.getItem('tampa_cloudUnknown_v1')||'{}'); return (o&&typeof o==='object'&&!Array.isArray(o))?o:{}; }catch(e){ return {}; }
+}
+function _cloudUnknownSave(remote){
+  const extra={};
+  Object.keys(remote||{}).forEach(k=>{ if(CLOUD_KEYS.indexOf(k)<0 && remote[k]!=null) extra[k]=remote[k]; });
+  try{ localStorage.setItem('tampa_cloudUnknown_v1', JSON.stringify(extra)); }catch(e){}
+  return extra;
+}
+function _cloudLocalPayload(){
+  const out=cloudCollect();
+  const extra=_cloudUnknownLoad();
+  Object.keys(extra).forEach(k=>{ if(out[k]==null) out[k]=extra[k]; });
+  return out;
+}
 async function _cloudReadStamp(){
   const r=await _cloudFetch(_cloudUrl()+'?id=eq.'+CLOUD_ROW_ID+'&select=updated_at',{headers:_cloudHeaders()});
   if(!r.ok) throw new Error('HTTP '+r.status);
@@ -2793,7 +2818,7 @@ async function _cloudWrite(obj,prevStamp,insertNew){
   if(n===0) return null;
   if(n>0) return stamp;
   const head=await _cloudReadStamp();
-  return head.stamp===stamp ? stamp : null;
+  return _cloudSameStamp(head.stamp, stamp) ? head.stamp : null;
 }
 async function _cloudSync(o){
   o=o||{};
@@ -2807,14 +2832,25 @@ async function _cloudSync(o){
     for(let attempt=0;attempt<4&&!res;attempt++){
       const local=cloudCollect(), dirty=(_cloudSigNow()!==_cloudSig), seen=localStorage.getItem('tampa_cloudSeenRemote')||'';
       const head=await _cloudReadStamp();
-      if(head.hasRow&&head.stamp&&head.stamp===seen&&!dirty){ res={stamp:head.stamp}; break; }
+      if(head.hasRow&&head.stamp&&_cloudSameStamp(head.stamp, seen)&&!dirty){ res={stamp:head.stamp}; break; }
+      if(head.hasRow&&head.stamp&&_cloudSameStamp(head.stamp, seen)&&dirty){
+        const payload=_cloudLocalPayload();
+        const stamp=await _cloudWrite(payload, head.stamp, false);
+        if(!stamp){ _cloudDbgSet('↑ otro dispositivo guardó en medio, reintento '+(attempt+1)); continue; }
+        _cloudDbgSet('↑ push ok (sin bajar la fila)');
+        try{ localStorage.setItem('tampa_cloudLocalTs',String(Date.now())); }catch(e){}
+        _cloudLastRemote=Date.now()+2000;
+        res={stamp:stamp};
+        break;
+      }
       const r=await _cloudFetch(_cloudUrl()+'?id=eq.'+CLOUD_ROW_ID+'&select=data,updated_at',{headers:_cloudHeaders()});
       if(!r.ok)throw new Error('HTTP '+r.status);
       const rows=await r.json();
       const hasRow=!!(rows&&rows.length&&rows[0].data);
       const remote=hasRow?rows[0].data:{}, remoteStamp=hasRow?String(rows[0].updated_at||''):'';
+      if(hasRow) _cloudUnknownSave(remote);
       _cloudDbgSet('↓ pull ok remote='+remoteStamp.slice(11,19)+' seen='+seen.slice(11,19)+' dirty='+(dirty?'1':'0'));
-      if(hasRow&&remoteStamp===seen&&!dirty){ res={stamp:remoteStamp}; break; }
+      if(hasRow&&_cloudSameStamp(remoteStamp, seen)&&!dirty){ res={stamp:remoteStamp}; break; }
       const m=cloudMergeData(local,remote,_ssLoadBase(),dirty);
       const needPush=!hasRow||CLOUD_KEYS.some(k=>m.data[k]!=null&&m.data[k]!==remote[k])||Object.keys(m.data).some(k=>remote[k]==null&&m.data[k]!=null);
       let stamp=remoteStamp;
@@ -2868,7 +2904,7 @@ async function _cloudRemoteChanged(){
   try{
     const head=await _cloudReadStamp();
     if(!head.stamp)return false;
-    return head.stamp!==(localStorage.getItem('tampa_cloudSeenRemote')||'');
+    return !_cloudSameStamp(head.stamp, localStorage.getItem('tampa_cloudSeenRemote')||'');
   }catch(e){ return false; }
 }
 const _CLOUD_POLL_MIN=5*60*1000, _CLOUD_POLL_MAX=15*60*1000;
@@ -8788,6 +8824,7 @@ document.addEventListener('DOMContentLoaded', function(){
   window.devHeartbeat=function(){
     try{
       if(typeof cloudOn!=='function'||!cloudOn())return;
+      if(typeof document!=='undefined' && document.hidden) return;
       var all=devAll(), id=devMyId();
       /* si este dispositivo fue eliminado desde otro, se desconecta solo */
       if(all.__revoked && all.__revoked.indexOf(id)>=0){
@@ -8800,8 +8837,13 @@ document.addEventListener('DOMContentLoaded', function(){
       }
       var name=null; try{ name=localStorage.getItem('tampa_precios_device_name'); }catch(e){}
       var prev=all[id]||{};
+      var day=''; try{ day=new Date().toLocaleDateString('en-CA',{timeZone:'America/New_York'}); }catch(e){ day=new Date().toISOString().slice(0,10); }
+      var beatKey='tampa_devBeat_'+id;
+      var beatDay=''; try{ beatDay=localStorage.getItem(beatKey)||''; }catch(e){}
+      if(prev.last && beatDay===day && (!name || prev.name===name)) return;
       all[id]={name:(name||prev.name||devGuessName()),first:(prev.first||Date.now()),last:Date.now()};
       devSave(all);
+      try{ localStorage.setItem(beatKey, day); }catch(e){}
     }catch(e){}
   };
   function devAgo(ts){
@@ -8884,7 +8926,7 @@ document.addEventListener('DOMContentLoaded', function(){
             showToast(es?'⏳ Trayendo datos…':'⏳ Pulling data…');
             var head=await _cloudReadStamp();
             var seen=localStorage.getItem('tampa_cloudSeenRemote')||'';
-            if(head.hasRow&&head.stamp&&head.stamp===seen){ showToast(es?'La nube no cambió desde la última bajada':'Cloud has not changed since the last download'); return; }
+            if(head.hasRow&&head.stamp&&_cloudSameStamp(head.stamp, seen)){ showToast(es?'La nube no cambió desde la última bajada':'Cloud has not changed since the last download'); return; }
             var r=await _cloudFetch(_cloudUrl()+'?id=eq.tampa&select=data,updated_at',{headers:_cloudHeaders()});
             if(!r.ok)throw new Error('HTTP '+r.status);
             var rows=await r.json();
@@ -9771,14 +9813,18 @@ document.addEventListener('DOMContentLoaded', function(){
         try{ if(typeof _egressAdd==='function') _egressAdd(htxt.length); }catch(e){}
         var hrows=htxt?JSON.parse(htxt):[];
         var stamp=String((hrows&&hrows[0]&&hrows[0].updated_at)||'');
-        var localEdits=localStorage.getItem(ATL.edits), localCustom=localStorage.getItem(ATL.custom);
-        if(stamp&&stamp===seen&&(localEdits||localCustom)) return {src:'local',edits:localEdits||'{}',custom:localCustom||'[]',deleted:localStorage.getItem(ATL.deleted)||'[]',merged:localStorage.getItem(ATL.merged)||'{}'};
-        var r=await fetch(base+'&select=data,updated_at',{headers:hdr});
+        var same=false; try{ same=typeof _cloudSameStamp==='function' ? _cloudSameStamp(stamp, seen) : stamp===seen; }catch(e){ same=stamp===seen; }
+        var cached=null; try{ cached=JSON.parse(localStorage.getItem('tampa_atlCatalog_v1')||'null'); }catch(e){}
+        if(stamp&&same&&cached&&(cached.edits||cached.custom)) return {src:'cloud',edits:cached.edits||'{}',custom:cached.custom||'[]',deleted:cached.deleted||'[]',merged:cached.merged||'{}'};
+        var sel='updated_at,edits:data->'+ATL.edits+',custom:data->'+ATL.custom+',deleted:data->'+ATL.deleted+',merged:data->'+ATL.merged;
+        var r=await fetch(base+'&select='+encodeURIComponent(sel).replace(/%2C/g,',').replace(/%3E/g,'>'),{headers:hdr});
         var txt=r.ok?await r.text():'';
         try{ if(typeof _egressAdd==='function') _egressAdd(txt.length); }catch(e){}
-        if(r.ok){ var rows=txt?JSON.parse(txt):[]; if(rows&&rows[0]&&rows[0].data){ var d=rows[0].data;
-          try{ if(stamp||rows[0].updated_at) localStorage.setItem('tampa_atlSeenRemote', String(rows[0].updated_at||stamp)); }catch(e){}
-          if(d[ATL.edits]||d[ATL.custom]) return {src:'cloud',edits:d[ATL.edits]||'{}',custom:d[ATL.custom]||'[]',deleted:d[ATL.deleted]||'[]',merged:d[ATL.merged]||'{}'}; } } }catch(e){}
+        if(r.ok){ var rows=txt?JSON.parse(txt):[]; if(rows&&rows[0]){ var row=rows[0];
+          var asText=function(v){ if(v==null) return ''; return (typeof v==='string')?v:JSON.stringify(v); };
+          var pack={edits:asText(row.edits)||'{}', custom:asText(row.custom)||'[]', deleted:asText(row.deleted)||'[]', merged:asText(row.merged)||'{}'};
+          try{ localStorage.setItem('tampa_atlSeenRemote', String(row.updated_at||stamp)); localStorage.setItem('tampa_atlCatalog_v1', JSON.stringify(pack)); }catch(e){}
+          if(pack.edits!=='{}'||pack.custom!=='[]') return {src:'cloud',edits:pack.edits,custom:pack.custom,deleted:pack.deleted,merged:pack.merged}; } } }catch(e){}
     }
     var e1=localStorage.getItem(ATL.edits), c1=localStorage.getItem(ATL.custom), d1=localStorage.getItem(ATL.deleted);
     if(e1||c1) return {src:'local',edits:e1||'{}',custom:c1||'[]',deleted:d1||'[]',merged:localStorage.getItem(ATL.merged)||'{}'};
