@@ -279,7 +279,9 @@
   function vendorOpen(co, delivDay, deliv){
     if(deliv && vendorClosed(co, deliv)) return false;
     var ok=deliversOn(co, delivDay);
-    return ok!==false;
+    if(ok===false) return false;
+    if(delivDay===0 && ok!==true) return false;
+    return true;
   }
   function resolvePrefer(primary, fallback, delivDay, deliv){
     if(!primary) return '';
@@ -299,15 +301,17 @@
     return resolvePrefer(e.co, e.fallback, delivDay, deliv);
   }
 
-  function availablePrices(item, deliv){
+  function availablePrices(item, deliv, delivDay){
     var prices={};
     try{ prices=coPick(item); }catch(e){ prices={}; }
     var day=deliv || deliveryDate();
+    var dow=delivDay;
+    if(dow==null) dow=new Date(day+'T12:00:00').getDay();
     return Object.keys(prices).filter(function(co){
       if(prices[co]==null) return false;
       try{ if(_isCoBlocked(co)) return false; }catch(e){}
       if(isOos(item, co)) return false;
-      if(vendorClosed(co, day)) return false;
+      if(!vendorOpen(co, dow, day)) return false;
       return true;
     }).map(function(co){ return [co, Number(prices[co])]; });
   }
@@ -336,7 +340,7 @@
 
   function chooseVendor(item, delivDay, deliv){
     deliv=deliv || deliveryDate();
-    var avail=availablePrices(item, deliv);
+    var avail=availablePrices(item, deliv, delivDay);
     if(!avail.length) return null;
     var agreed=resolveAgreed(item, delivDay, deliv);
     var fixed=agreed ? '' : resolveFixed(item, delivDay, deliv);
@@ -387,7 +391,7 @@
       next.id=row.id;
       next.d=row.d;
       next.lcid=row.lcid;
-      keys().forEach(function(k){ if(row[k]!=null) next[k]=row[k]; });
+      keys().forEach(function(k){ next[k]=row[k]==null?null:row[k]; });
       return next;
     }
     return item;
@@ -418,6 +422,7 @@
     var flags=[];
     var subs=[];
     orderItems.forEach(function(raw){
+      delete raw._why;
       if(raw.notFound) return;
       var item=applySubstitution(raw);
       if(item._subFrom){
@@ -426,7 +431,7 @@
       }
       var priced=keys().some(function(k){ return item[k]!=null; });
       if(!priced){ raw._why='noprice'; item._why='noprice'; noPriceItems.push(item); return; }
-      var avail=availablePrices(item, deliv);
+      var avail=availablePrices(item, deliv, delivDay);
       keys().forEach(function(co){
         if(item[co]==null) return;
         try{ if(_isCoBlocked(co)) return; }catch(e){}
@@ -493,12 +498,18 @@
     var grid=document.getElementById('summaryGrid');
     if(grid) grid.innerHTML=cards;
 
+    var assignedById={};
+    assigned.forEach(function(row){
+      assignedById[row.id]=row;
+      if(row._subFrom) assignedById[row._subFrom.id]=row;
+    });
     var det='';
     orderItems.forEach(function(raw){
       if(raw.notFound) return;
       var item=applySubstitution(raw);
-      if(!keys().some(function(k){ return item[k]!=null; }) && !raw._why) return;
-      var pick=raw._why ? null : chooseVendor(item, delivDay, deliv);
+      var row=assignedById[raw.id] || assignedById[item.id] || null;
+      if(!keys().some(function(k){ return item[k]!=null; }) && !row) return;
+      var pick=row ? {co:row.bestCo, flag:row.flag} : null;
       det+='<tr><td>'+esc(dispName(item.d))+(item._subFrom?' ↔':'')+(pick&&pick.flag?' ⚑':'')+'</td><td class="num">'+item.qty+'</td>';
       keys().forEach(function(co){
         var v=item[co];
@@ -678,8 +689,8 @@
         Object.keys(h||{}).forEach(function(id){ if(Array.isArray(h[id])) payload.history_count+=h[id].length; });
       }catch(e){}
       if(typeof cloudOn==='function' && cloudOn()){
-        var r=await cloudRest('/rest/v1/app_snapshots',{method:'POST',headers:{'Prefer':'resolution=merge-duplicates,return=minimal'},body:JSON.stringify([payload])});
-        if(r && r.ok){ localStorage.setItem(SNAP_KEY, day); setSnapStatus('Respaldo del día guardado en app_snapshots.'); }
+        var r=await cloudRest('/rest/v1/app_snapshots',{method:'POST',headers:{'Prefer':'return=minimal'},body:JSON.stringify([payload])});
+        if(r && (r.ok || r.status===409)){ localStorage.setItem(SNAP_KEY, day); setSnapStatus(r.status===409?'El respaldo de hoy ya estaba guardado.':'Respaldo del día guardado en app_snapshots.'); }
         else if(r && r.status===404) setSnapStatus('La tabla app_snapshots todavía no existe. El respaldo quedó solo en este navegador.');
         else setSnapStatus('No se pudo guardar el respaldo del día en la nube.');
       }
@@ -710,5 +721,5 @@
   if(document.readyState==='loading') document.addEventListener('DOMContentLoaded', boot);
   else boot();
 
-  window._ppTest={parsePackFromName:parsePackFromName, packOf:packOf, unitPrice:unitPrice, isClosed:isClosed, vendorClosed:vendorClosed, chooseVendor:chooseVendor, deliversOn:deliversOn, cutoffPassed:cutoffPassed, cutoffTime:cutoffTime, mergeDefaults:mergeDefaults, applySubstitution:applySubstitution, rules:rules, caseEquiv:caseEquiv};
+  window._ppTest={parsePackFromName:parsePackFromName, packOf:packOf, unitPrice:unitPrice, isClosed:isClosed, vendorClosed:vendorClosed, chooseVendor:chooseVendor, deliversOn:deliversOn, cutoffPassed:cutoffPassed, cutoffTime:cutoffTime, mergeDefaults:mergeDefaults, applySubstitution:applySubstitution, rules:rules, caseEquiv:caseEquiv, dailySnapshot:dailySnapshot};
 })();

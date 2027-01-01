@@ -27,7 +27,8 @@ const elements = {
   notesContent: notes,
   notFoundSection: nfs,
   orderDeliveryDate: { value: '2026-10-06' },
-  orderLocation: { value: '1. Tampa' }
+  orderLocation: { value: '1. Tampa' },
+  resultTbody: { innerHTML: '' }
 };
 documentObj.getElementById = function(id){ return elements[id] || null; };
 const catalog = [
@@ -42,7 +43,7 @@ const sandbox = {
   CLOUD_KEYS: [],
   data: catalog,
   loadPack: function(){ return pack; },
-  coKeys: function(){ return ['lc', 'aa', 'greenside', 'lm', 'bm', 'mol']; },
+  coKeys: function(){ return ['lc', 'aa', 'greenside', 'lm', 'bm', 'mol', 'usf', 'mrg']; },
   coPick: function(item){
     var out = {};
     sandbox.coKeys().forEach(function(k){ out[k] = item[k] == null ? null : item[k]; });
@@ -57,7 +58,7 @@ const sandbox = {
   getLocation: function(){ return '1. Tampa'; },
   DELIVERY_DAYS: days,
   saveDeliveryDays: function(){},
-  CO_NAMES: { lc: 'La Cosecha', aa: 'All American', greenside: 'Greenside', lm: 'Legendary Meats', bm: 'Buckhead Meat', mol: 'El Molino' }
+  CO_NAMES: { lc: 'La Cosecha', aa: 'All American', greenside: 'Greenside', lm: 'Legendary Meats', bm: 'Buckhead Meat', mol: 'El Molino', usf: 'US Foods', mrg: "Mr. Green" }
 };
 
 const fn = new Function(
@@ -167,6 +168,39 @@ store.tampa_precios_closures_v1 = JSON.stringify({ global: [], byCo: { aa: ['202
 var closedPick = api.chooseVendor({ id: 'ITM143', d: 'STRAWS', qty: 1, lc: 40, aa: 10 }, 1, '2026-10-06');
 ok(closedPick && closedPick.co === 'lc', 'un cierre del proveedor lo saca de la asignación');
 ok(api.vendorClosed('aa', '2026-10-06') === true, 'el cierre queda guardado por proveedor');
+
+console.log('\n# sustitución, tabla y días');
+catalog[1].aa = null;
+var sub = api.applySubstitution({ id: 'ITM108', d: 'SODA MEXICAN COCA COLA', lc: 28, aa: 30 });
+ok(sub.lc === 22 && sub.aa == null, 'si el reemplazo no tiene precio en un proveedor, no se copia el precio original');
+catalog[1].aa = 24;
+
+store.tampa_precios_closures_v1 = JSON.stringify({ global: [], byCo: { lc: ['2026-10-06'] } });
+store.tampa_precios_vendor_rules_v1 = JSON.stringify({ mins: {}, fixed: [], agreedMode: false });
+store.tampa_precios_agreed_v1 = JSON.stringify({});
+sandbox.orderItems.length = 0;
+sandbox.orderItems.push({ id: 'ITM202', d: 'SOLO LC', qty: 1, lc: 10 });
+elements.orderDeliveryDate.value = '2026-10-06';
+loaded.analyze();
+ok(/—/.test(elements.resultTbody.innerHTML), 'si no hay proveedor disponible, la tabla muestra que falta');
+store.tampa_precios_closures_v1 = JSON.stringify({ global: [], byCo: {} });
+elements.orderDeliveryDate.value = '2026-10-07';
+var again = loaded.analyze();
+ok(again.byCompany.lc.some(function(i){ return i.id === 'ITM202'; }), 'al cambiar la fecha, lastAnalysis asigna el proveedor');
+ok(/La Cosecha/.test(elements.resultTbody.innerHTML) && !/SOLO LC[\s\S]*—<\/td><\/tr>/.test(elements.resultTbody.innerHTML), 'la tabla muestra el proveedor asignado y no un guion');
+
+days.lc = [1, 3, 5, 6]; days.aa = [1, 2, 3, 4, 5, 6]; days.usf = [0, 1, 3, 4, 6]; days.mrg = [0, 1, 2, 3, 4, 5, 6];
+api.mergeDefaults();
+ok(days.usf.indexOf(0) >= 0 && days.mrg.indexOf(0) >= 0, 'US Foods y Mr. Green conservan el domingo guardado');
+var tue = api.chooseVendor({ id: 'ITM300', d: 'TOMATE', qty: 1, lc: 8, aa: 12 }, 2, '2026-10-06');
+ok(tue && tue.co === 'aa', 'sin regla, el martes no se asigna a LC y pasa al siguiente que sí entrega');
+var sun = api.chooseVendor({ id: 'ITM300', d: 'TOMATE', qty: 1, lc: 8, aa: 9 }, 0, '2026-10-04');
+ok(sun == null, 'el domingo no se asigna a un proveedor que no entrega ese día');
+var sunUsf = api.chooseVendor({ id: 'ITM301', d: 'LECHUGA', qty: 1, lc: 8, usf: 11 }, 0, '2026-10-04');
+ok(sunUsf && sunUsf.co === 'usf', 'el domingo sí se asigna a US Foods si ese día está guardado');
+
+var plusSrc = fs.readFileSync(path.join(__dirname, '..', 'js', 'preciospro-plus.js'), 'utf8');
+ok(plusSrc.indexOf('merge-duplicates') < 0 && /app_snapshots[\s\S]{0,180}return=minimal/.test(plusSrc) && plusSrc.indexOf('status===409') >= 0, 'el respaldo diario hace un insert simple y el 409 cuenta como ya guardado');
 
 console.log('\n# empaque general');
 var html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
