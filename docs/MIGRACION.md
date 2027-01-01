@@ -1,3 +1,7 @@
+# PreciosPro Tampa — migración T27
+
+La ronda 2 agrega reglas de pedido, empaque por proveedor y el respaldo en las tablas compartidas. Ver `docs/SUPABASE.md`. Las llaves nuevas dentro de `data` son opcionales.
+
 # PreciosPro Tampa — migración T26
 
 Esta versión cambia cómo se guarda en la nube y cómo se protege la app. La fila de Supabase sigue siendo `app_state` con `id = tampa`. El objeto `data` sigue siendo un mapa de llave → texto JSON.
